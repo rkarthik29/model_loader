@@ -1,0 +1,29 @@
+services:
+  hf-to-cos-mpi:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      NUM_RANKS: ${NUM_RANKS:-4}
+    # Override entrypoint to cap ranks to available local CPUs
+    # Increase --n to match your machine's core count
+    entrypoint: [
+      "mpirun",
+      "--allow-run-as-root",
+      "-n", "${NUM_RANKS:-4}",
+      "python", "/app/hf_to_cos_mpi.py"
+    ]
+    volumes:
+      # Mount script live so you can edit without rebuilding
+      - ./hf_to_cos_mpi.py:/app/hf_to_cos_mpi.py:ro
+      # Scratch space for any local temp files
+      - /tmp/hf_mpi:/tmp/hf_mpi
+    # Give it enough resources for a real model download
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 16G
+    restart: "no"

@@ -1,0 +1,22 @@
+# Secrets — never bake into image
+.env
+*.env
+
+# Git
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Notebooks
+.ipynb_checkpoints/
+*.ipynb
+
+# Misc
+*.log
+*.tar
+.DS_Store
+README.md
