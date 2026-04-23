@@ -24,6 +24,6 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "4"
-          memory: 16G
+          cpus: "2"
+          memory: 8G
     restart: "no"

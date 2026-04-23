@@ -74,17 +74,24 @@ def fetch_manifest(hf_model: str, hf_token: str) -> list[tuple[str, int]]:
     return file_list
 
 
-# ── Step 2 (rank 0, optional): Scan COS for existing files ───────────────────
-def get_existing_cos_keys(fs, bucket: str, prefix: str) -> set[str]:
+# ── Step 2 (rank 0, optional): Scan COS for existing files + sizes ────────────
+def get_existing_cos_sizes(fs, bucket: str, prefix: str) -> dict[str, int]:
+    """
+    Returns {bare_filename: size_in_bytes} for every object already in COS.
+    COS ETags are MD5-of-chunks and do NOT match HuggingFace SHA256, so
+    size is the most reliable signal we have for a clean-copy check.
+    """
     try:
         path = f"{bucket}/{prefix}".rstrip("/")
-        keys = fs.glob(f"{path}/**")
-        # Strip "bucket/prefix/" to get bare filenames
-        strip = f"{bucket}/{prefix}".rstrip("/") + "/"
-        return {k.replace(strip, "", 1) for k in keys}
+        entries = fs.glob(f"{path}/**", detail=True)   # detail=True → {path: info}
+        strip   = f"{bucket}/{prefix}".rstrip("/") + "/"
+        return {
+            k.replace(strip, "", 1): v.get("size", 0)
+            for k, v in entries.items()
+        }
     except Exception as e:
         log(f"WARN: could not list COS keys for resume check: {e}")
-        return set()
+        return {}
 
 
 # ── Step 3: Build s3fs filesystem ─────────────────────────────────────────────
@@ -143,19 +150,29 @@ def main():
 
     # ── Broadcast manifest from rank 0 ──────────────────────────────────────
     file_list = None
-    existing_keys: set[str] = set()
+    cos_sizes: dict[str, int] = {}
 
     if rank == 0:
         file_list = fetch_manifest(args.hf_model, args.hf_token)
 
         if args.resume:
             fs0 = make_fs(args)
-            existing_keys = get_existing_cos_keys(fs0, args.cos_bucket, args.cos_prefix)
-            skip_count = sum(1 for f, _ in file_list if f in existing_keys)
-            log(f"  Resume mode: {skip_count}/{len(file_list)} files already in COS — will skip")
-
-    file_list    = comm.bcast(file_list, root=0)
-    existing_keys = comm.bcast(existing_keys, root=0)
+            cos_sizes = get_existing_cos_sizes(fs0, args.cos_bucket, args.cos_prefix)
+            skip_count = sum(
+                1 for f, s in file_list
+                if f in cos_sizes and cos_sizes[f] == s
+            )
+            size_mismatch = sum(
+                1 for f, s in file_list
+                if f in cos_sizes and cos_sizes[f] != s
+            )
+            log(f"  Resume mode: {skip_count}/{len(file_list)} files match size in COS — will skip")
+            if size_mismatch:
+                log(f"  WARNING: {size_mismatch} file(s) exist in COS but size differs — will re-transfer")
+        else:
+            cos_sizes = {}
+    file_list = comm.bcast(file_list, root=0)
+    cos_sizes  = comm.bcast(cos_sizes, root=0)
 
     # ── Round-robin assignment: rank r handles indices r, r+N, r+2N, … ──────
     files_for_rank = [
@@ -165,7 +182,10 @@ def main():
     ]
 
     if args.resume:
-        files_for_rank = [(f, s) for f, s in files_for_rank if f not in existing_keys]
+        files_for_rank = [
+            (f, s) for f, s in files_for_rank
+            if not (f in cos_sizes and cos_sizes[f] == s)   # skip only if size matches
+        ]
 
     log(f"  rank {rank}: assigned {len(files_for_rank)} files  "
         f"({sum(s for _,s in files_for_rank)/1e9:.2f} GB)", force=True)

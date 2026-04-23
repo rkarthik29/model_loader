@@ -8,7 +8,7 @@ LABEL description="HuggingFace → IBM COS MPI streaming transfer"
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libopenmpi-dev \
         openmpi-bin \
-        libopenmpi3 \
+        libopenmpi40 \
         openssh-client \
         openssh-server \
         build-essential \
